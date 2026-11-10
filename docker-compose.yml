@@ -1,0 +1,104 @@
+# Local development services: PostgreSQL, Redis, the background worker, Flower.
+# Start:  docker compose up -d          (first time / after code changes: add --build)
+# Stop:   docker compose down          (data is kept in the volume)
+# Reset:  docker compose down -v       (DELETES all database data)
+
+services:
+  db:
+    # PostgreSQL 18 + the pgvector extension (stores and searches embeddings, Phase 8).
+    image: pgvector/pgvector:pg18
+    container_name: charika-db
+    restart: unless-stopped
+    environment:
+      # Read from the .env file next to this file — same values the backend uses.
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is not set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is not set in .env}
+    ports:
+      # Bind to 127.0.0.1 only: reachable from this PC, not from the local network.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Named volume so data survives container restarts and re-creation.
+      # PostgreSQL 18+ images store data under /var/lib/postgresql.
+      - pgvector_data:/var/lib/postgresql
+    healthcheck:
+      # "Healthy" only when PostgreSQL actually accepts connections.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    # Message broker for background jobs (Celery).
+    image: redis:8-alpine
+    container_name: charika-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    # Background worker: extracts text from uploaded documents (+ OCR).
+    # Built from ./Dockerfile. After changing Python code: docker compose up -d --build worker
+    build: .
+    image: charika-backend
+    container_name: charika-worker
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Inside Docker, services reach each other by name, not 127.0.0.1.
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /app/storage
+      # Ollama runs on Windows, outside Docker: reach the host machine.
+      OLLAMA_URL: http://host.docker.internal:11434
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+    volumes:
+      # The API (on Windows) writes uploads here; the worker reads them.
+      - ./storage:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mailpit:
+    # Local mail catcher: every email the app sends shows up at http://127.0.0.1:8025
+    # (nothing leaves your machine). Production uses a real SMTP provider.
+    image: axllent/mailpit:v1.27
+    container_name: charika-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"  # web UI
+      - "127.0.0.1:1025:1025"  # SMTP
+
+  flower:
+    # Dashboard for background jobs: http://127.0.0.1:5555
+    image: mher/flower:2.0
+    container_name: charika-flower
+    restart: unless-stopped
+    command: ["celery", "--broker=redis://redis:6379/0", "flower", "--port=5555"]
+    environment:
+      # Login required (dashboard + API). Values come from .env.
+      FLOWER_BASIC_AUTH: ${FLOWER_USER:?FLOWER_USER is not set in .env}:${FLOWER_PASSWORD:?FLOWER_PASSWORD is not set in .env}
+    ports:
+      - "127.0.0.1:5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  # Current data (pgvector image, Debian-based).
+  pgvector_data:
+  # Previous data (postgres:18-alpine), kept as a rollback until you delete it:
+  #   docker volume rm charikaia_postgres_data
+  # Not reused: Alpine (musl) and Debian (glibc) sort text differently, which
+  # can corrupt text indexes — the data was moved with pg_dump/pg_restore.
+  postgres_data:

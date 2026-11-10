@@ -1,0 +1,111 @@
+# Production-like stack (Phase 15): everything in containers, nothing on the host.
+#
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Uses:
+#   * a production REHEARSAL on this PC (http://localhost:3000), and
+#   * a simple single-server deployment (one EC2 / Lightsail VM + a reverse
+#     proxy for HTTPS) — the AWS target architecture (ECS + RDS + S3) runs the
+#     SAME two images; see docs/aws-architecture.md.
+#
+# Differences with docker-compose.yml (development):
+#   * the API runs in a container too (uvicorn, 2 workers, no --reload);
+#   * migrations run once (`migrate`) before the API starts;
+#   * only the frontend is published; API, database and Redis stay on the
+#     private Docker network;
+#   * no Mailpit / Flower.
+
+# Separate project name: never touches the development containers/volumes.
+name: charika-prod
+
+x-backend: &backend
+  build: .
+  image: charika-backend:${IMAGE_TAG:-prod}
+  restart: unless-stopped
+  env_file: .env.prod
+  environment: &backend-env
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+    REDIS_URL: redis://redis:6379/0
+    STORAGE_DIR: /app/storage
+  volumes:
+    - documents:/app/storage  # ignored when STORAGE_BACKEND=s3
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set in .env.prod}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env.prod}
+      POSTGRES_DB: ${POSTGRES_DB:?set in .env.prod}
+    volumes:
+      - db_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]  # queue + counters only: no persistence needed
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *backend
+    command:
+      - uvicorn
+      - app.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --workers=2
+      - --proxy-headers
+      # Trust X-Forwarded-For only from inside the private network (the frontend).
+      - --forwarded-allow-ips=*
+      - --no-server-header
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    <<: *backend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    build: ../charikaIAfront
+    image: charika-frontend:${IMAGE_TAG:-prod}
+    restart: unless-stopped
+    environment:
+      API_URL: http://api:8000/api/v1
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  db_data:
+  documents:

@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtual environment
+.venv/
+
+# Secrets — never commit real environment files
+.env
+.env.*
+!.env.example
+!.env.prod.example
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Local uploads (Phase 6) and test uploads
+storage/
+
+# Database backups (contain real data)
+backups/

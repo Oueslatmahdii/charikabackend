@@ -1,0 +1,50 @@
+# Install SQLAlchemy from source (pure Python, no compiled extensions).
+# Reason: Windows Smart App Control blocks SQLAlchemy's unsigned compiled DLLs.
+# Also set DISABLE_SQLALCHEMY_CEXT=1 when installing on Windows (see README).
+--no-binary sqlalchemy
+
+# Web framework + ASGI server
+fastapi==0.162.0
+uvicorn[standard]==0.54.0
+
+# Database: async SQLAlchemy + PostgreSQL async driver + migrations
+sqlalchemy[asyncio]==2.1.8
+asyncpg==0.32.0
+alembic==1.20.1
+
+# Settings loaded from environment variables / .env
+pydantic==2.14.3
+pydantic-settings==2.16.2
+
+# Security: password hashing (Argon2id), JWT access tokens, email validation
+argon2-cffi==25.1.0
+PyJWT==2.15.1
+email-validator==2.3.0
+
+# File uploads (multipart/form-data parsing for FastAPI)
+python-multipart==0.0.33
+
+# Background jobs (Phase 7): Celery task queue with Redis as the broker
+celery[redis]==5.7.0
+redis==8.1.0
+
+# Text extraction (Phase 7). Licences checked for a commercial SaaS:
+# pypdf BSD, python-docx MIT, pytesseract Apache-2.0, pdf2image MIT.
+# (PyMuPDF avoided on purpose: AGPL would force open-sourcing the product.)
+pypdf==7.0.0
+python-docx==1.2.0
+pytesseract==0.3.13
+pdf2image==1.17.0
+
+# Vector column type + similarity operators for SQLAlchemy (Phase 9)
+pgvector==0.5.1
+
+# AWS (Phase 15): S3 file storage (STORAGE_BACKEND=s3). Credentials come from
+# the IAM role of the container — never from code or .env in production.
+boto3==1.43.127
+
+# Testing
+pytest==9.2.0
+pytest-asyncio==1.4.1.post1
+httpx==0.28.1
+moto[s3]==5.2.5  # in-process fake S3 for tests

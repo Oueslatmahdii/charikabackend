@@ -1,0 +1,5 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Run `async def` tests and fixtures automatically (no decorator needed).
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

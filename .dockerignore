@@ -1,0 +1,13 @@
+# Keep the image small and free of secrets: only what the Dockerfile copies.
+.venv/
+.git/
+.env
+.env.*
+!.env.example
+storage/
+tests/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.vscode/
+.idea/

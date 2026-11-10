@@ -1,0 +1,85 @@
+# Deploy to AWS (Phase 15) — MANUAL: Actions → deploy → Run workflow.
+#
+# No AWS keys are stored in GitHub: the job assumes an IAM role through OIDC
+# (role trust policy limited to this repository + the main branch).
+# Repository variables to create (Settings → Variables): AWS_REGION, AWS_ROLE_ARN,
+# ECR_BACKEND, ECR_FRONTEND, ECS_CLUSTER, ECS_API_SERVICE, ECS_WORKER_SERVICE,
+# ECS_FRONTEND_SERVICE, MIGRATE_TASK_DEFINITION, PRIVATE_SUBNETS, TASK_SECURITY_GROUP.
+#
+# Order: build + push images → run migrations (one-off task, must succeed) →
+# roll the services (ECS replaces tasks only when the new ones are healthy).
+# Rollback: docs/deployment.md.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      frontend_ref:
+        description: "Frontend git ref to deploy"
+        default: main
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency: production  # never two deployments at once
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production  # optional required reviewers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/charikaIAfront
+          ref: ${{ inputs.frontend_ref }}
+          path: frontend
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push images (tag = commit)
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          docker build -t $REGISTRY/${{ vars.ECR_BACKEND }}:$TAG .
+          docker build -t $REGISTRY/${{ vars.ECR_FRONTEND }}:$TAG frontend
+          docker push $REGISTRY/${{ vars.ECR_BACKEND }}:$TAG
+          docker push $REGISTRY/${{ vars.ECR_FRONTEND }}:$TAG
+      - name: Run database migrations (one-off task)
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          # The migrate task definition runs the :migrate tag = the NEW code.
+          docker tag $REGISTRY/${{ vars.ECR_BACKEND }}:$TAG $REGISTRY/${{ vars.ECR_BACKEND }}:migrate
+          docker push $REGISTRY/${{ vars.ECR_BACKEND }}:migrate
+          TASK=$(aws ecs run-task --cluster ${{ vars.ECS_CLUSTER }} --launch-type FARGATE \
+            --task-definition ${{ vars.MIGRATE_TASK_DEFINITION }} \
+            --network-configuration "awsvpcConfiguration={subnets=[${{ vars.PRIVATE_SUBNETS }}],securityGroups=[${{ vars.TASK_SECURITY_GROUP }}]}" \
+            --overrides '{"containerOverrides":[{"name":"backend","command":["alembic","upgrade","head"]}]}' \
+            --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster ${{ vars.ECS_CLUSTER }} --tasks $TASK
+          CODE=$(aws ecs describe-tasks --cluster ${{ vars.ECS_CLUSTER }} --tasks $TASK \
+            --query 'tasks[0].containers[0].exitCode' --output text)
+          test "$CODE" = "0" || { echo "Migration failed (exit $CODE) — services NOT updated"; exit 1; }
+      - name: Point the "production" tag at this commit, then roll out
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          # The ECS task definitions use the :production tag. It moves only
+          # AFTER the migrations succeeded; the commit tag stays forever, so a
+          # rollback is "point :production back at the previous commit".
+          for REPO in ${{ vars.ECR_BACKEND }} ${{ vars.ECR_FRONTEND }}; do
+            docker tag $REGISTRY/$REPO:$TAG $REGISTRY/$REPO:production
+            docker push $REGISTRY/$REPO:production
+          done
+          for SERVICE in ${{ vars.ECS_API_SERVICE }} ${{ vars.ECS_WORKER_SERVICE }} ${{ vars.ECS_FRONTEND_SERVICE }}; do
+            aws ecs update-service --cluster ${{ vars.ECS_CLUSTER }} --service $SERVICE --force-new-deployment > /dev/null
+          done
+          aws ecs wait services-stable --cluster ${{ vars.ECS_CLUSTER }}             --services ${{ vars.ECS_API_SERVICE }} ${{ vars.ECS_WORKER_SERVICE }} ${{ vars.ECS_FRONTEND_SERVICE }}

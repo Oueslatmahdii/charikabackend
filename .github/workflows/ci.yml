@@ -1,0 +1,58 @@
+# Backend CI (Phase 15): every push / pull request.
+#   tests (real PostgreSQL + pgvector, Redis) → migration drift check →
+#   dependency audit → Docker image build. Deployment is a separate, manual
+#   workflow (deploy.yml) so nothing reaches production by accident.
+name: backend-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: charika
+          POSTGRES_PASSWORD: ci-password
+          POSTGRES_DB: charika
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U charika" --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+    env:
+      POSTGRES_USER: charika
+      POSTGRES_PASSWORD: ci-password
+      POSTGRES_DB: charika
+      POSTGRES_HOST: 127.0.0.1
+      JWT_SECRET_KEY: ci-only-secret-key-that-is-long-enough-123456
+      DISABLE_SQLALCHEMY_CEXT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -r requirements.txt pip-audit
+      - name: Tests
+        run: python -m pytest -q
+      - name: Migrations match the models
+        run: python -m alembic upgrade head && python -m alembic check
+      - name: Known vulnerabilities in dependencies
+        run: pip-audit -r requirements.txt
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the backend image
+        run: docker build -t charika-backend:${{ github.sha }} .
