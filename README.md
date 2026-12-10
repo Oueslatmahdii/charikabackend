@@ -1,11 +1,62 @@
 # CharikaIA — Backend
 
-Multi-tenant SaaS backend for an AI Business Operations Assistant.
-Roadmap and progress: [TODO.md](TODO.md).
+**Your company, understood.** CharikaIA is a multi-tenant SaaS that lets a company upload its
+documents (contracts, policies, procedures) and ask questions in English, French or Arabic.
+Every answer comes **with the exact document and page it was taken from**.
+
+This repository is the **API and AI engine**. The web app that uses it lives in
+[**charikafront**](https://github.com/Oueslatmahdii/charikafront) (Next.js).
+
+> **Two repositories, one product:**
+> [charikabackend](https://github.com/Oueslatmahdii/charikabackend) (this repo) and
+> [charikafront](https://github.com/Oueslatmahdii/charikafront).
+
+## The product
+
+| Ask your documents | Team and roles |
+| --- | --- |
+| ![AI assistant answering with sources](screenshot/chat.png) | ![Team members, invitations and roles](screenshot/team.png) |
+
+| Overview | Sign in |
+| --- | --- |
+| ![Overview dashboard](screenshot/dashboard.png) | ![Sign-in page](screenshot/loginpage.png) |
+
+*Screenshots of the web app, which runs on this API. They use demo data only.*
+
+## What the backend does
+
+- **Accounts and security:** Argon2id password hashing, rotating refresh tokens with theft
+  detection, account lockout, rate limiting, security headers, audit log.
+- **Organizations (multi-tenant):** one private workspace per company, roles (owner, admin,
+  employee), invitations by email. Every query is scoped to the organization, and
+  non-members cannot even discover that one exists.
+- **Documents:** upload, OCR for scans, background processing, text extraction and chunking.
+- **AI assistant (RAG):** multilingual embeddings stored in PostgreSQL (pgvector), answers
+  streamed word by word with validated citations, and a clear "not found" when the documents
+  don't contain the answer. Runs on local models (Ollama), behind an interface so a cloud
+  model is a one-class change.
+- **Plans and billing:** usage limits, plans, signed and idempotent webhooks.
+- **Operations:** email outbox and notifications, data-retention jobs, backups, Docker images,
+  production stack, and CI with a manual deploy workflow for AWS.
+
+## Architecture
+
+```
+Browser ──► Next.js (backend-for-frontend) ──► FastAPI ──► PostgreSQL + pgvector
+                                                 │  └──► Redis ◄── Celery workers (OCR, embeddings, email, billing)
+                                                 └──► Ollama / LLM provider       └──► S3 / local storage
+```
 
 **Stack:** Python 3.14 · FastAPI · PostgreSQL 18 + pgvector · SQLAlchemy 2 (async) · Alembic · Celery + Redis · Ollama (bge-m3, Qwen 2.5) · Tesseract OCR · Pytest · Docker · AWS-ready (S3, ECS)
 
+**Quality:** 600+ automated tests running against a real PostgreSQL database, plus end-to-end
+browser tests in the frontend repository.
+
+More detail is in the [`docs/`](docs) folder (architecture, security review, deployment, operations, user guide).
+
 ---
+
+# Running it locally
 
 ## Prerequisites
 
